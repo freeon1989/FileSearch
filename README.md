@@ -60,6 +60,13 @@
 - Вкладки «Ошибки» и «Состояние ПК» собирают недоступные пути и ход проверки.
 - Окно 1280×780, тёмная шапка Windows 10/11, значок `assets/FileSearch.ico` и боковая панель с иллюстрацией. Панель скрывается кнопкой в заголовке и сама убирается, если ширина окна меньше 860 px.
 
+### Интерфейс
+
+<p align="center">
+  <img src="assets/screenshot.png" alt="Главное окно FileSearch: вкладки «Этот ПК», «По папкам», «По компьютерам», поле поиска, таблица результатов и кнопки действий, справа — героиня в полный рост" width="900">
+  <br><sub>Главное окно FileSearch 1.0.0</sub>
+</p>
+
 ### Требования
 
 - Windows 10 или Windows 11
@@ -140,6 +147,13 @@ Three search scopes:
 - Delete asks for confirmation and shows the full paths. Files are removed without using the Recycle Bin.
 - Errors and PC status tabs collect inaccessible paths.
 - Default window 1280×780, dark Windows 10/11 title bar, `assets/FileSearch.ico`, and a side panel with the heroine artwork. The panel toggles from the header and hides automatically when the window is narrower than 860 px.
+
+### Interface
+
+<p align="center">
+  <img src="assets/screenshot.png" alt="FileSearch main window: This PC, By folders, and By computers tabs, the search field, the results table, and action buttons, with the full-body heroine on the right" width="900">
+  <br><sub>FileSearch 1.0.0 main window</sub>
+</p>
 
 ### Requirements
 
