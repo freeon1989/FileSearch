@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [ main ]
+    tags: [ "v*" ]
   pull_request:
   workflow_dispatch:
 
@@ -12,6 +13,8 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -20,10 +23,15 @@ jobs:
         run: |
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc" }
+          if (-not (Test-Path 'assets\FileSearch.ico')) { throw 'assets\FileSearch.ico is missing' }
+          if (-not (Test-Path 'assets\heroine_bg.jpg')) { throw 'assets\heroine_bg.jpg is missing' }
           New-Item -ItemType Directory -Force -Path out | Out-Null
           & $csc /nologo /target:winexe /optimize+ /codepage:65001 /out:out\FileSearch.exe `
+            /win32icon:assets\FileSearch.ico `
+            /resource:assets\heroine_bg.jpg,FileSearch.heroine_bg.jpg `
             /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
-            /r:System.IO.Compression.dll /r:System.Xml.dll FileSearch.cs
+            /r:System.IO.Compression.dll /r:System.Xml.dll `
+            FileSearch.cs
           if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }
           Get-Item out\FileSearch.exe | Format-List Name, Length
 
@@ -32,19 +40,64 @@ jobs:
         run: |
           $bytes = [IO.File]::ReadAllBytes('out\FileSearch.exe')
           $asm = [Reflection.Assembly]::Load($bytes)
-          $asm.GetName().Name
+          $name = $asm.GetName()
+          $name.Name
+          if ($name.Version -ne [Version]'1.0.0.0') { throw "unexpected AssemblyVersion: $($name.Version)" }
+          $fileVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path 'out\FileSearch.exe').Path).FileVersion
+          if ($fileVersion -notlike '1.0.0*') { throw "unexpected FileVersion: $fileVersion" }
+          $entry = $asm.EntryPoint
+          if ($null -eq $entry -or $entry.Name -ne 'Main') { throw 'entry point not found' }
+          $resourceName = 'FileSearch.heroine_bg.jpg'
+          $stream = $asm.GetManifestResourceStream($resourceName)
+          if ($null -eq $stream) {
+            $have = ($asm.GetManifestResourceNames() -join ', ')
+            throw "missing embedded resource $resourceName (have: $have)"
+          }
+          Add-Type -AssemblyName System.Drawing
+          $image = [System.Drawing.Image]::FromStream($stream)
+          try {
+            if ($image.Width -lt 500 -or $image.Height -lt 800) {
+              throw "heroine image is $($image.Width)x$($image.Height)"
+            }
+          } finally {
+            $image.Dispose()
+            $stream.Dispose()
+          }
           $refs = $asm.GetReferencedAssemblies() | ForEach-Object { $_.Name }
           $refs
           foreach ($need in 'System.IO.Compression', 'System.Xml', 'System.Windows.Forms') {
             if ($refs -notcontains $need) { throw "missing reference $need" }
           }
-          $hasMain = $asm.GetType('Program', $true).GetMethod('Main', [Reflection.BindingFlags]'Static, NonPublic, Public')
-          if ($null -eq $hasMain) { throw 'entry point not found' }
-          $attrs = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path 'out\FileSearch.exe').Path)
-          $attrs.OriginalFilename
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path 'out\FileSearch.exe').Path)
+          if ($null -eq $icon) { throw 'ExtractAssociatedIcon returned null' }
+          $icon.Dispose()
+          $hash = (Get-FileHash out\FileSearch.exe -Algorithm SHA256).Hash.ToLower()
+          $shaPath = Join-Path (Get-Location) 'out\FileSearch.exe.sha256'
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          [System.IO.File]::WriteAllText($shaPath, ("{0}  FileSearch.exe`n" -f $hash), $utf8)
+          $raw = [System.IO.File]::ReadAllBytes($shaPath)
+          if ($raw -contains 13) { throw 'sha256 file contains CR' }
+          if ($raw[-1] -ne 10) { throw 'sha256 file must end with LF' }
+          [System.IO.File]::ReadAllText($shaPath)
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: FileSearch-win
-          path: out/FileSearch.exe
+          name: FileSearch
+          path: |
+            out/FileSearch.exe
+            out/FileSearch.exe.sha256
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF -replace '^refs/tags/',''
+          gh release view $tag
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag out\FileSearch.exe out\FileSearch.exe.sha256 --clobber
+          } else {
+            gh release create $tag out\FileSearch.exe out\FileSearch.exe.sha256 --title $tag --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release failed with exit code $LASTEXITCODE" }
