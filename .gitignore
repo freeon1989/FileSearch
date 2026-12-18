@@ -1,0 +1,12 @@
+# Build output
+*.exe
+*.pdb
+*.dll
+bin/
+obj/
+out/
+dist/
+
+# Logs
+*.log
+logs/

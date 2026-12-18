@@ -1,0 +1,50 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile FileSearch.cs with .NET Framework csc
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc" }
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          & $csc /nologo /target:winexe /optimize+ /codepage:65001 /out:out\FileSearch.exe `
+            /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
+            /r:System.IO.Compression.dll /r:System.Xml.dll FileSearch.cs
+          if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }
+          Get-Item out\FileSearch.exe | Format-List Name, Length
+
+      - name: Verify assembly
+        shell: pwsh
+        run: |
+          $bytes = [IO.File]::ReadAllBytes('out\FileSearch.exe')
+          $asm = [Reflection.Assembly]::Load($bytes)
+          $asm.GetName().Name
+          $refs = $asm.GetReferencedAssemblies() | ForEach-Object { $_.Name }
+          $refs
+          foreach ($need in 'System.IO.Compression', 'System.Xml', 'System.Windows.Forms') {
+            if ($refs -notcontains $need) { throw "missing reference $need" }
+          }
+          $hasMain = $asm.GetType('Program', $true).GetMethod('Main', [Reflection.BindingFlags]'Static, NonPublic, Public')
+          if ($null -eq $hasMain) { throw 'entry point not found' }
+          $attrs = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path 'out\FileSearch.exe').Path)
+          $attrs.OriginalFilename
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FileSearch-win
+          path: out/FileSearch.exe
