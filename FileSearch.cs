@@ -3,8 +3,12 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -13,6 +17,11 @@ using System.Windows.Forms;
 using System.Xml;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("FileSearch — Поиск файлов")]
+[assembly: AssemblyDescription("Portable Windows file and document search utility")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+
 internal static class Program
 {
     [STAThread]
@@ -20,58 +29,1005 @@ internal static class Program
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        Theme.EnableProcessDarkMode();
         Application.Run(new SearchWindow());
+    }
+}
+
+internal static class NativeMethods
+{
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+    public static extern int SetWindowTheme(IntPtr hwnd, string subApp, string subIdList);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr LoadLibrary(string fileName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true)]
+    public static extern IntPtr GetProcAddress(IntPtr module, IntPtr procedure);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    public static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindowDC(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+}
+
+internal static class Theme
+{
+    public static readonly Color Canvas = Color.FromArgb(7, 11, 20);
+    public static readonly Color Surface = Color.FromArgb(13, 21, 38);
+    public static readonly Color SurfaceAlt = Color.FromArgb(17, 28, 51);
+    public static readonly Color Input = Color.FromArgb(9, 15, 29);
+    public static readonly Color RowAlt = Color.FromArgb(12, 20, 38);
+    public static readonly Color Border = Color.FromArgb(30, 47, 77);
+    public static readonly Color Text = Color.FromArgb(230, 241, 255);
+    public static readonly Color Muted = Color.FromArgb(143, 168, 200);
+    public static readonly Color DisabledText = Color.FromArgb(90, 113, 148);
+    public static readonly Color Accent = Color.FromArgb(56, 189, 248);
+    public static readonly Color AccentHover = Color.FromArgb(92, 203, 255);
+    public static readonly Color AccentPressed = Color.FromArgb(14, 165, 233);
+    public static readonly Color Cyan = Color.FromArgb(6, 182, 212);
+    public static readonly Color Danger = Color.FromArgb(244, 63, 94);
+    public static readonly Color DangerHover = Color.FromArgb(251, 113, 133);
+    public static readonly Color Selection = Color.FromArgb(22, 50, 87);
+    public static readonly Color TabActive = Color.FromArgb(19, 35, 64);
+    public static readonly Color Queued = Color.FromArgb(148, 163, 184);
+    public static readonly Color Scanning = Color.FromArgb(56, 189, 248);
+    public static readonly Color Done = Color.FromArgb(34, 197, 94);
+    public static readonly Color Error = Color.FromArgb(244, 63, 94);
+    public static readonly Color Canceled = Color.FromArgb(245, 158, 11);
+
+    public static void EnableProcessDarkMode()
+    {
+        try
+        {
+            IntPtr theme = NativeMethods.LoadLibrary("uxtheme.dll");
+            if (theme == IntPtr.Zero) return;
+            // Ordinal 135 is SetPreferredAppMode (AllowDark = 1) on Windows 10 1903+ and Windows 11.
+            IntPtr proc = NativeMethods.GetProcAddress(theme, new IntPtr(135));
+            if (proc == IntPtr.Zero) return;
+            SetPreferredAppMode setMode = (SetPreferredAppMode)Marshal.GetDelegateForFunctionPointer(proc, typeof(SetPreferredAppMode));
+            setMode(1);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private delegate int SetPreferredAppMode(int mode);
+
+    public static void UseDarkTitle(IntPtr handle)
+    {
+        try
+        {
+            int enabled = 1;
+            // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE; 19 is that flag on earlier Windows 10 builds.
+            NativeMethods.DwmSetWindowAttribute(handle, 20, ref enabled, 4);
+            NativeMethods.DwmSetWindowAttribute(handle, 19, ref enabled, 4);
+            int caption = 0x00140B07;
+            int text = 0x00FFF1E6;
+            int border = 0x004D2F1E;
+            NativeMethods.DwmSetWindowAttribute(handle, 35, ref caption, 4);
+            NativeMethods.DwmSetWindowAttribute(handle, 36, ref text, 4);
+            NativeMethods.DwmSetWindowAttribute(handle, 34, ref border, 4);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    public static void DarkScroll(IntPtr handle)
+    {
+        try
+        {
+            if (handle != IntPtr.Zero)
+                NativeMethods.SetWindowTheme(handle, "DarkMode_Explorer", null);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    public static void PaintEdge(Control control)
+    {
+        if (control == null || !control.IsHandleCreated || control.Width < 2 || control.Height < 2) return;
+        IntPtr hdc = IntPtr.Zero;
+        try
+        {
+            hdc = NativeMethods.GetWindowDC(control.Handle);
+            if (hdc == IntPtr.Zero) return;
+            using (Graphics g = Graphics.FromHdc(hdc))
+            using (Pen pen = new Pen(Border))
+                g.DrawRectangle(pen, 0, 0, control.Width - 1, control.Height - 1);
+        }
+        catch (Exception)
+        {
+        }
+        finally
+        {
+            if (hdc != IntPtr.Zero) NativeMethods.ReleaseDC(control.Handle, hdc);
+        }
+    }
+
+    public static void DoubleBuffer(Control control)
+    {
+        try
+        {
+            typeof(Control).InvokeMember(
+                "DoubleBuffered",
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.SetProperty,
+                null,
+                control,
+                new object[] { true });
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    public static bool IsDefaultText(Color color)
+    {
+        if (color.IsEmpty) return true;
+        int argb = color.ToArgb();
+        return argb == SystemColors.WindowText.ToArgb()
+            || argb == SystemColors.ControlText.ToArgb()
+            || argb == Color.Black.ToArgb()
+            || argb == Color.White.ToArgb()
+            || argb == Text.ToArgb();
+    }
+}
+
+internal enum ButtonTone { Secondary, Primary, Danger }
+
+internal sealed class NeonButton : Button
+{
+    private ButtonTone tone;
+
+    public ButtonTone Tone
+    {
+        get { return tone; }
+        set { tone = value; Invalidate(); }
+    }
+
+    public NeonButton()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        UpdateStyles();
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        FlatAppearance.MouseOverBackColor = Color.Transparent;
+        FlatAppearance.MouseDownBackColor = Color.Transparent;
+        UseVisualStyleBackColor = false;
+        BackColor = Theme.SurfaceAlt;
+        ForeColor = Theme.Text;
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        bool hover = Enabled && ClientRectangle.Contains(PointToClient(Cursor.Position));
+        bool pressed = hover && (MouseButtons & MouseButtons.Left) == MouseButtons.Left;
+        Color fill;
+        Color border;
+        Color text;
+        if (!Enabled)
+        {
+            fill = Theme.Surface;
+            border = tone == ButtonTone.Danger ? Color.FromArgb(128, 42, 58) : Theme.Border;
+            text = Theme.DisabledText;
+        }
+        else if (tone == ButtonTone.Primary)
+        {
+            fill = pressed ? Theme.AccentPressed : hover ? Theme.AccentHover : Theme.Accent;
+            border = hover ? Theme.AccentHover : Theme.Accent;
+            text = Theme.Canvas;
+        }
+        else if (tone == ButtonTone.Danger)
+        {
+            fill = pressed ? Theme.Danger : hover ? Theme.DangerHover : Theme.Danger;
+            border = fill;
+            text = Color.White;
+        }
+        else
+        {
+            fill = pressed ? Theme.Surface : hover ? Theme.Selection : Theme.SurfaceAlt;
+            border = hover || Focused ? Theme.Accent : Theme.Border;
+            text = Theme.Text;
+        }
+        Graphics g = e.Graphics;
+        using (SolidBrush brush = new SolidBrush(fill))
+            g.FillRectangle(brush, 0, 0, Width, Height);
+        using (Pen pen = new Pen(border))
+            g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+        if (Focused && Enabled)
+        {
+            Color ring = tone == ButtonTone.Secondary ? Theme.Accent : Theme.Canvas;
+            using (Pen pen = new Pen(ring))
+                g.DrawRectangle(pen, 2, 2, Width - 5, Height - 5);
+        }
+        TextRenderer.DrawText(g, Text, Font, ClientRectangle, text,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); Invalidate(); }
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Invalidate(); }
+    protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); Invalidate(); }
+    protected override void OnEnabledChanged(EventArgs e)
+    {
+        base.OnEnabledChanged(e);
+        Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+        Invalidate();
+    }
+}
+
+internal sealed class ArtToggle : Button
+{
+    public bool ArtVisible;
+
+    public ArtToggle()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        UpdateStyles();
+        Size = new Size(36, 36);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        UseVisualStyleBackColor = false;
+        BackColor = Theme.Canvas;
+        ForeColor = Theme.Accent;
+        TabStop = false;
+        Cursor = Cursors.Hand;
+        AccessibleName = "Показать или скрыть иллюстрацию";
+        Text = "";
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Theme.Canvas);
+        Color tone = !Enabled ? Theme.Border : ArtVisible ? Theme.Accent : Theme.Muted;
+        using (Pen pen = new Pen(tone, ArtVisible && Enabled ? 1.7f : 1.25f))
+        {
+            g.DrawRectangle(pen, 9, 7, 17, 21);
+            g.DrawEllipse(pen, 13, 10, 9, 7);
+            g.DrawLine(pen, 12, 22, 23, 22);
+        }
+    }
+
+    protected override void OnEnabledChanged(EventArgs e)
+    {
+        base.OnEnabledChanged(e);
+        Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+        Invalidate();
+    }
+}
+
+internal sealed class NeonTabControl : TabControl
+{
+    private const int TcmAdjustRect = 0x1328;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    public NeonTabControl()
+    {
+        DrawMode = TabDrawMode.OwnerDrawFixed;
+        SizeMode = TabSizeMode.Normal;
+        ItemSize = new Size(0, 32);
+        Padding = new Point(14, 4);
+        BackColor = Theme.Canvas;
+        ForeColor = Theme.Text;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        UpdateStyles();
+        Theme.DoubleBuffer(this);
+    }
+
+    protected override void OnControlAdded(ControlEventArgs e)
+    {
+        base.OnControlAdded(e);
+        TabPage page = e.Control as TabPage;
+        if (page == null) return;
+        page.UseVisualStyleBackColor = false;
+        page.BackColor = Theme.Surface;
+        page.ForeColor = Theme.Text;
+    }
+
+    protected override void OnDrawItem(DrawItemEventArgs e)
+    {
+        DrawTab(e.Graphics, e.Index);
+    }
+
+    private void DrawTab(Graphics g, int index)
+    {
+        if (index < 0 || index >= TabCount) return;
+        bool selected = index == SelectedIndex;
+        Rectangle bounds = GetTabRect(index);
+        using (SolidBrush brush = new SolidBrush(selected ? Theme.TabActive : Theme.Surface))
+            g.FillRectangle(brush, bounds);
+        if (selected)
+        {
+            using (Pen pen = new Pen(Theme.Accent, 2f))
+            {
+                int y = bounds.Bottom - 2;
+                g.DrawLine(pen, bounds.Left + 10, y, bounds.Right - 10, y);
+            }
+        }
+        TextRenderer.DrawText(
+            g,
+            TabPages[index].Text,
+            Font,
+            bounds,
+            selected ? Theme.Text : Theme.Muted,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+    }
+
+    protected override void OnSelectedIndexChanged(EventArgs e)
+    {
+        base.OnSelectedIndexChanged(e);
+        Invalidate();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == TcmAdjustRect)
+        {
+            base.WndProc(ref m);
+            try
+            {
+                NativeRect rc = (NativeRect)m.GetLParam(typeof(NativeRect));
+                rc.Left -= 3;
+                rc.Right += 3;
+                rc.Top -= 1;
+                rc.Bottom += 3;
+                Marshal.StructureToPtr(rc, m.LParam, true);
+            }
+            catch (Exception)
+            {
+            }
+            return;
+        }
+        base.WndProc(ref m);
+        if (m.Msg == 0x000F)
+            PaintHeader();
+    }
+
+    private void PaintHeader()
+    {
+        if (!IsHandleCreated || TabCount == 0) return;
+        try
+        {
+            using (Graphics g = Graphics.FromHwnd(Handle))
+            {
+                int top = Math.Max(0, DisplayRectangle.Top);
+                using (SolidBrush canvas = new SolidBrush(Theme.Canvas))
+                    g.FillRectangle(canvas, 0, 0, Width, top);
+                for (int index = 0; index < TabCount; index++)
+                    DrawTab(g, index);
+                Rectangle page = DisplayRectangle;
+                using (SolidBrush canvas = new SolidBrush(Theme.Canvas))
+                {
+                    if (page.Left > 0)
+                        g.FillRectangle(canvas, 0, page.Top, page.Left, Math.Max(0, Height - page.Top));
+                    if (page.Right < Width)
+                        g.FillRectangle(canvas, page.Right, page.Top, Width - page.Right, Math.Max(0, Height - page.Top));
+                    if (page.Bottom < Height)
+                        g.FillRectangle(canvas, 0, page.Bottom, Width, Height - page.Bottom);
+                }
+                if (page.Width > 2 && page.Height > 2)
+                {
+                    using (Pen pen = new Pen(Theme.Border))
+                        g.DrawRectangle(pen, page.Left, page.Top, page.Width - 1, page.Height - 1);
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+}
+
+internal sealed class DarkListView : ListView
+{
+    private const int LvmSetExtendedListViewStyle = 0x1036;
+    private const int LvmGetHeader = 0x101F;
+    private const int LvsExDoubleBuffer = 0x00010000;
+    private readonly ImageList rowHeight;
+
+    public DarkListView()
+    {
+        DoubleBuffered = true;
+        OwnerDraw = true;
+        View = View.Details;
+        BorderStyle = BorderStyle.FixedSingle;
+        BackColor = Theme.Input;
+        ForeColor = Theme.Text;
+        FullRowSelect = true;
+        HideSelection = false;
+        GridLines = false;
+        rowHeight = new ImageList();
+        rowHeight.ImageSize = new Size(1, 24);
+        SmallImageList = rowHeight;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && rowHeight != null) rowHeight.Dispose();
+        base.Dispose(disposing);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            IntPtr flag = new IntPtr(LvsExDoubleBuffer);
+            NativeMethods.SendMessage(Handle, LvmSetExtendedListViewStyle, flag, flag);
+            IntPtr header = NativeMethods.SendMessage(Handle, LvmGetHeader, IntPtr.Zero, IntPtr.Zero);
+            if (header != IntPtr.Zero) NativeMethods.SetWindowTheme(header, "", "");
+            Theme.DarkScroll(Handle);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == 0x0085)
+            Theme.PaintEdge(this);
+    }
+
+    protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e)
+    {
+        e.DrawDefault = false;
+        using (SolidBrush brush = new SolidBrush(Theme.SurfaceAlt))
+            e.Graphics.FillRectangle(brush, e.Bounds);
+        Rectangle text = new Rectangle(e.Bounds.X + 8, e.Bounds.Y, Math.Max(0, e.Bounds.Width - 12), e.Bounds.Height);
+        TextRenderer.DrawText(e.Graphics, e.Header.Text, Font, text, Theme.Text,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        using (Pen pen = new Pen(Theme.Border))
+        {
+            e.Graphics.DrawLine(pen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+            if (e.ColumnIndex < Columns.Count - 1)
+                e.Graphics.DrawLine(pen, e.Bounds.Right - 1, e.Bounds.Top + 6, e.Bounds.Right - 1, e.Bounds.Bottom - 6);
+        }
+        if (e.ColumnIndex == Columns.Count - 1)
+        {
+            int extra = ClientSize.Width - e.Bounds.Right;
+            if (extra > 0)
+            {
+                Rectangle rest = new Rectangle(e.Bounds.Right, e.Bounds.Top, extra + 4, e.Bounds.Height);
+                using (SolidBrush brush = new SolidBrush(Theme.SurfaceAlt))
+                    e.Graphics.FillRectangle(brush, rest);
+                using (Pen pen = new Pen(Theme.Border))
+                    e.Graphics.DrawLine(pen, rest.Left, rest.Bottom - 1, rest.Right, rest.Bottom - 1);
+            }
+        }
+    }
+
+    protected override void OnDrawItem(DrawListViewItemEventArgs e)
+    {
+        e.DrawDefault = false;
+        if (View != View.Details)
+            PaintCell(e.Graphics, e.Bounds, e.ItemIndex, e.Item, e.Item.Text, true);
+    }
+
+    protected override void OnDrawSubItem(DrawListViewSubItemEventArgs e)
+    {
+        e.DrawDefault = false;
+        string text = e.SubItem == null ? string.Empty : e.SubItem.Text;
+        PaintCell(e.Graphics, e.Bounds, e.ItemIndex, e.Item, text, e.ColumnIndex == 0);
+        if (e.ColumnIndex == Columns.Count - 1)
+        {
+            int extra = ClientSize.Width - e.Bounds.Right;
+            if (extra > 0)
+            {
+                Color back = RowBack(e.Item, e.ItemIndex);
+                using (SolidBrush brush = new SolidBrush(back))
+                    e.Graphics.FillRectangle(brush, e.Bounds.Right, e.Bounds.Top, extra, e.Bounds.Height);
+            }
+        }
+    }
+
+    private void PaintCell(Graphics g, Rectangle bounds, int index, ListViewItem item, string text, bool first)
+    {
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        Color back = RowBack(item, index);
+        using (SolidBrush brush = new SolidBrush(back))
+            g.FillRectangle(brush, bounds);
+        if (item.Selected && first)
+        {
+            using (Pen pen = new Pen(Theme.Accent, 2f))
+                g.DrawLine(pen, bounds.Left + 1, bounds.Top + 3, bounds.Left + 1, bounds.Bottom - 4);
+        }
+        Color fore = Theme.IsDefaultText(item.ForeColor) ? Theme.Text : item.ForeColor;
+        Rectangle textBounds = new Rectangle(bounds.X + (first ? 10 : 8), bounds.Y, Math.Max(0, bounds.Width - 14), bounds.Height);
+        TextRenderer.DrawText(g, text, Font, textBounds, fore,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+
+    private static Color RowBack(ListViewItem item, int index)
+    {
+        if (item.Selected) return Theme.Selection;
+        return index % 2 == 0 ? Theme.Input : Theme.RowAlt;
+    }
+}
+
+internal sealed class DarkTreeView : TreeView
+{
+    public DarkTreeView()
+    {
+        DoubleBuffered = true;
+        DrawMode = TreeViewDrawMode.OwnerDrawText;
+        BorderStyle = BorderStyle.FixedSingle;
+        BackColor = Theme.Input;
+        ForeColor = Theme.Text;
+        LineColor = Theme.Border;
+        HideSelection = false;
+        ItemHeight = 22;
+        ShowLines = true;
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Theme.DarkScroll(Handle);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == 0x0085)
+            Theme.PaintEdge(this);
+    }
+
+    protected override void OnDrawNode(DrawTreeNodeEventArgs e)
+    {
+        if (e.Node == null) return;
+        e.DrawDefault = false;
+        bool selected = (e.State & TreeNodeStates.Selected) != 0;
+        using (SolidBrush brush = new SolidBrush(selected ? Theme.Selection : BackColor))
+            e.Graphics.FillRectangle(brush, e.Bounds);
+        Color fore = e.Node.ForeColor;
+        if (Theme.IsDefaultText(fore) || fore.ToArgb() == ForeColor.ToArgb())
+            fore = Theme.Text;
+        TextRenderer.DrawText(e.Graphics, e.Node.Text, Font, e.Bounds, fore,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+}
+
+internal sealed class DarkTextBox : TextBox
+{
+    public DarkTextBox()
+    {
+        BorderStyle = BorderStyle.FixedSingle;
+        BackColor = Theme.Input;
+        ForeColor = Theme.Text;
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        BackColor = Theme.Input;
+        ForeColor = Theme.Text;
+        Theme.DarkScroll(Handle);
+    }
+
+    protected override void OnReadOnlyChanged(EventArgs e)
+    {
+        base.OnReadOnlyChanged(e);
+        BackColor = Theme.Input;
+        ForeColor = Theme.Text;
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == 0x0085 && BorderStyle != BorderStyle.None)
+            Theme.PaintEdge(this);
+    }
+}
+
+internal sealed class NeonNumeric : UserControl
+{
+    private readonly DarkTextBox edit;
+    private readonly Panel side;
+    private decimal minimum = 1;
+    private decimal maximum = 16;
+    private decimal current = 4;
+    private bool editing;
+
+    public NeonNumeric()
+    {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+        UpdateStyles();
+        BackColor = Theme.Input;
+        ForeColor = Theme.Text;
+        AccessibleRole = AccessibleRole.SpinButton;
+        edit = new DarkTextBox();
+        edit.BorderStyle = BorderStyle.None;
+        edit.TextAlign = HorizontalAlignment.Center;
+        edit.BackColor = Theme.Input;
+        edit.ForeColor = Theme.Text;
+        side = new Panel();
+        side.BackColor = Theme.SurfaceAlt;
+        side.Cursor = Cursors.Hand;
+        side.Paint += PaintSide;
+        side.MouseDown += OnSideMouseDown;
+        Controls.Add(side);
+        Controls.Add(edit);
+        edit.KeyDown += OnEditKeyDown;
+        edit.Leave += delegate { Commit(); };
+        edit.TextChanged += delegate { editing = true; };
+        edit.MouseWheel += OnWheel;
+        MouseWheel += OnWheel;
+        Height = 26;
+        MinimumSize = new Size(64, 24);
+        ShowValue();
+    }
+
+    public decimal Minimum
+    {
+        get { return minimum; }
+        set { minimum = value; Clamp(); if (!editing) ShowValue(); }
+    }
+
+    public decimal Maximum
+    {
+        get { return maximum; }
+        set { maximum = value; Clamp(); if (!editing) ShowValue(); }
+    }
+
+    public decimal Value
+    {
+        get
+        {
+            Commit();
+            return current;
+        }
+        set
+        {
+            current = value;
+            Clamp();
+            editing = false;
+            ShowValue();
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (!string.IsNullOrEmpty(AccessibleName))
+            edit.AccessibleName = AccessibleName;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        using (SolidBrush brush = new SolidBrush(Theme.Input))
+            e.Graphics.FillRectangle(brush, ClientRectangle);
+        using (Pen pen = new Pen(Theme.Border))
+            e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (edit == null || side == null) return;
+        side.SetBounds(Math.Max(0, Width - 18), 1, 17, Math.Max(0, Height - 2));
+        int editTop = Math.Max(1, (Height - edit.PreferredHeight) / 2);
+        edit.SetBounds(3, editTop, Math.Max(8, side.Left - 5), edit.PreferredHeight);
+    }
+
+    private void OnSideMouseDown(object sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        Step(e.Y < side.Height / 2 ? 1 : -1);
+    }
+
+    private void OnEditKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Up) { Step(1); e.Handled = true; }
+        else if (e.KeyCode == Keys.Down) { Step(-1); e.Handled = true; }
+        else if (e.KeyCode == Keys.Enter)
+        {
+            Commit();
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+        }
+    }
+
+    private void OnWheel(object sender, MouseEventArgs e)
+    {
+        Step(e.Delta > 0 ? 1 : -1);
+        HandledMouseEventArgs handled = e as HandledMouseEventArgs;
+        if (handled != null) handled.Handled = true;
+    }
+
+    private void Step(int delta)
+    {
+        Commit();
+        current += delta;
+        Clamp();
+        editing = false;
+        ShowValue();
+    }
+
+    private void Commit()
+    {
+        if (!editing) return;
+        decimal parsed;
+        if (TryParse(edit.Text, out parsed)) current = parsed;
+        editing = false;
+        Clamp();
+        ShowValue();
+    }
+
+    private void Clamp()
+    {
+        if (current < minimum) current = minimum;
+        if (current > maximum) current = maximum;
+    }
+
+    private void ShowValue()
+    {
+        if (edit == null) return;
+        string text = ((int)current).ToString(CultureInfo.CurrentCulture);
+        if (edit.Text != text) edit.Text = text;
+        editing = false;
+    }
+
+    private static bool TryParse(string text, out decimal parsed)
+    {
+        string value = text == null ? "" : text.Trim();
+        if (decimal.TryParse(value, NumberStyles.Integer, CultureInfo.CurrentCulture, out parsed)) return true;
+        if (decimal.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)) return true;
+        parsed = 0;
+        return false;
+    }
+
+    private void PaintSide(object sender, PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Theme.SurfaceAlt);
+        using (Pen pen = new Pen(Theme.Border))
+        {
+            g.DrawLine(pen, 0, 0, 0, side.Height);
+            g.DrawLine(pen, 0, side.Height / 2, side.Width, side.Height / 2);
+        }
+        using (Pen pen = new Pen(Theme.Accent, 1.4f))
+        {
+            int mid = Math.Max(4, side.Width / 2);
+            int upY = Math.Max(4, side.Height / 4);
+            g.DrawLines(pen, new Point[]
+            {
+                new Point(mid - 3, upY + 2),
+                new Point(mid, upY - 2),
+                new Point(mid + 3, upY + 2)
+            });
+            int downY = side.Height * 3 / 4;
+            g.DrawLines(pen, new Point[]
+            {
+                new Point(mid - 3, downY - 2),
+                new Point(mid, downY + 2),
+                new Point(mid + 3, downY - 2)
+            });
+        }
+    }
+}
+
+internal sealed class NeonProgress : ProgressBar
+{
+    private readonly System.Windows.Forms.Timer marquee = new System.Windows.Forms.Timer();
+    private int phase;
+
+    public NeonProgress()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        UpdateStyles();
+        marquee.Interval = 30;
+        marquee.Tick += OnMarquee;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) marquee.Dispose();
+        base.Dispose(disposing);
+    }
+
+    private void OnMarquee(object sender, EventArgs e)
+    {
+        if (!IsHandleCreated || Style != ProgressBarStyle.Marquee || MarqueeAnimationSpeed <= 0)
+        {
+            if (marquee.Enabled) marquee.Enabled = false;
+            return;
+        }
+        int span = Math.Max(1, Width + 80);
+        phase = (phase + Math.Max(4, Width / 20)) % span;
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        bool run = Style == ProgressBarStyle.Marquee && MarqueeAnimationSpeed > 0;
+        if (marquee.Enabled != run) marquee.Enabled = run;
+        Graphics g = e.Graphics;
+        g.Clear(Theme.Input);
+        if (Width > 1 && Height > 1)
+        {
+            using (Pen pen = new Pen(Theme.Border))
+                g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+        }
+        Rectangle inner = new Rectangle(1, 1, Math.Max(0, Width - 2), Math.Max(0, Height - 2));
+        if (inner.Width <= 0 || inner.Height <= 0) return;
+        if (run)
+        {
+            int chunk = Math.Max(36, inner.Width / 5);
+            int span = inner.Width + chunk;
+            int x = inner.X + (phase % span) - chunk;
+            Rectangle bar = new Rectangle(x, inner.Y, chunk, inner.Height);
+            g.SetClip(inner);
+            if (bar.Width > 0 && bar.Height > 0)
+            {
+                using (LinearGradientBrush brush = new LinearGradientBrush(bar, Theme.Cyan, Theme.Accent, LinearGradientMode.Horizontal))
+                    g.FillRectangle(brush, bar);
+            }
+            g.ResetClip();
+        }
+        else if (Maximum > Minimum && Value > Minimum)
+        {
+            double frac = (double)(Value - Minimum) / (double)(Maximum - Minimum);
+            int width = (int)Math.Round(inner.Width * frac);
+            if (width > 0)
+            {
+                using (SolidBrush brush = new SolidBrush(Theme.Accent))
+                    g.FillRectangle(brush, inner.X, inner.Y, Math.Min(width, inner.Width), inner.Height);
+            }
+        }
+    }
+}
+
+internal sealed class HeroineArt : Panel
+{
+    private readonly Stream source;
+    private readonly Image image;
+
+    public HeroineArt()
+    {
+        Width = 288;
+        MinimumSize = new Size(270, 0);
+        Dock = DockStyle.Right;
+        BackColor = Theme.Canvas;
+        Margin = Padding.Empty;
+        TabStop = false;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        UpdateStyles();
+        Image loaded = null;
+        Stream stream = null;
+        try
+        {
+            stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("FileSearch.heroine_bg.jpg");
+            if (stream != null) loaded = Image.FromStream(stream);
+        }
+        catch (Exception)
+        {
+            loaded = null;
+        }
+        source = stream;
+        image = loaded;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            if (image != null) image.Dispose();
+            if (source != null) source.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.Clear(Theme.Canvas);
+        using (Pen pen = new Pen(Theme.Border))
+            g.DrawLine(pen, 0, 0, 0, Height);
+        if (image == null || image.Width < 1 || image.Height < 1 || Width < 8 || Height < 8)
+        {
+            TextRenderer.DrawText(g, "ART", Font, ClientRectangle, Theme.Muted,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return;
+        }
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.SmoothingMode = SmoothingMode.HighQuality;
+        float scale = Math.Min((Width - 2f) / image.Width, (Height - 4f) / image.Height);
+        if (scale <= 0f) return;
+        int w = Math.Max(1, (int)Math.Round(image.Width * scale));
+        int h = Math.Max(1, (int)Math.Round(image.Height * scale));
+        int x = (Width - w) / 2;
+        int y = (Height - h) / 2;
+        g.DrawImage(image, new Rectangle(x, y, w, h));
+        int fade = Math.Min(86, Math.Max(18, Height / 8));
+        Rectangle top = new Rectangle(0, 0, Width, fade);
+        Rectangle bottom = new Rectangle(0, Height - fade, Width, fade);
+        Color clear = Color.FromArgb(0, Theme.Canvas);
+        if (top.Height > 1 && top.Width > 1)
+        {
+            using (LinearGradientBrush brush = new LinearGradientBrush(top, Theme.Canvas, clear, LinearGradientMode.Vertical))
+                g.FillRectangle(brush, top);
+        }
+        if (bottom.Height > 1 && bottom.Width > 1)
+        {
+            using (LinearGradientBrush brush = new LinearGradientBrush(bottom, clear, Theme.Canvas, LinearGradientMode.Vertical))
+                g.FillRectangle(brush, bottom);
+        }
     }
 }
 
 internal sealed class SearchWindow : Form
 {
-    private readonly TreeView folders = new TreeView();
-    private readonly TabControl scopeTabs = new TabControl();
+    private readonly TreeView folders = new DarkTreeView();
+    private readonly TabControl scopeTabs = new NeonTabControl();
     private readonly TabPage thisPcScope = new TabPage("Этот ПК");
     private readonly TabPage folderScope = new TabPage("По папкам");
     private readonly TabPage computerScope = new TabPage("По компьютерам");
-    private readonly TextBox computerList = new TextBox();
-    private readonly NumericUpDown parallelComputers = new NumericUpDown { Minimum = 1, Maximum = 16, Value = 4, Width = 55 };
-    private readonly NumericUpDown parallelFolders = new NumericUpDown { Minimum = 1, Maximum = 16, Value = 4, Width = 55 };
-    private readonly ListView computerTable = new ListView();
+    private readonly TextBox computerList = new DarkTextBox();
+    private readonly NeonNumeric parallelComputers = new NeonNumeric { Minimum = 1, Maximum = 16, Value = 4, Width = 72 };
+    private readonly NeonNumeric parallelFolders = new NeonNumeric { Minimum = 1, Maximum = 16, Value = 4, Width = 72 };
+    private readonly ListView computerTable = new DarkListView();
     private readonly TabPage computerStatusTab = new TabPage("Состояние ПК");
     private readonly Label computerSummary = new Label();
     private readonly Button retryComputers;
-    private readonly TextBox folderPath = new TextBox();
-    private readonly TextBox query = new TextBox();
+    private readonly TextBox folderPath = new DarkTextBox();
+    private readonly TextBox query = new DarkTextBox();
     private readonly CheckBox names = new CheckBox();
     private readonly CheckBox contents = new CheckBox();
     private readonly CheckBox exactPhrase = new CheckBox();
     private readonly CheckBox includeSubfolders = new CheckBox();
-    private readonly ListView results = new ListView();
+    private readonly ListView results = new DarkListView();
     private readonly Label selectionCount = new Label();
     private readonly Button selectGroups;
     private readonly Button selectAll;
-    private readonly ListView errors = new ListView();
+    private readonly ListView errors = new DarkListView();
     private readonly TabPage resultTab = new TabPage("Результаты (0)");
     private readonly TabPage errorTab = new TabPage("Ошибки (0)");
     private readonly TabPage explorerTab = new TabPage("Проводник");
-    private readonly TabControl tabs = new TabControl();
+    private readonly TabControl tabs = new NeonTabControl();
     private readonly FolderExplorer explorer;
     private readonly Dictionary<FolderNode, ListViewItem> folderErrors = new Dictionary<FolderNode, ListViewItem>();
     private readonly Dictionary<string, FolderCheckState> folderChecks =
         new Dictionary<string, FolderCheckState>(StringComparer.OrdinalIgnoreCase);
-    private static readonly Color CheckedBackground = Color.FromArgb(224, 245, 231);
-    private static readonly Color CheckedForeground = Color.FromArgb(22, 97, 49);
-    private static readonly Color WarningBackground = Color.FromArgb(255, 242, 214);
-    private static readonly Color WarningForeground = Color.FromArgb(132, 75, 12);
-    private static readonly Color RunningBackground = Color.FromArgb(225, 238, 255);
-    private static readonly Color RunningForeground = Color.FromArgb(27, 74, 139);
-    private readonly ProgressBar progress = new ProgressBar();
+    private readonly ProgressBar progress = new NeonProgress();
     private readonly Label status = new Label();
-    private readonly TextBox currentPath = new TextBox();
+    private readonly TextBox currentPath = new DarkTextBox();
     private readonly Button start;
     private readonly Button stop;
     private readonly Button openFile;
     private readonly Button reveal;
     private readonly Button deleteFile;
     private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+    private readonly HeroineArt heroine;
+    private readonly ArtToggle artToggle;
+    private readonly ToolTip artTip;
+    private readonly Font titleFont;
+    private readonly Font subtitleFont;
+    private bool artWanted = true;
     private CancellationTokenSource cancellation;
     private SearchJob job;
     private SearchJob lastComputerJob;
@@ -86,36 +1042,47 @@ internal sealed class SearchWindow : Form
     {
         this.readLocalProfiles = readLocalProfiles ?? ProfileTargets.FindLocalProfiles;
         this.readComputerRoots = readComputerRoots ?? ProfileTargets.ParseComputerRoots;
-        Text = "Поиск файлов";
-        Font = new Font("Segoe UI", 10);
-        ClientSize = new Size(1050, 745);
-        MinimumSize = new Size(740, 580);
+        titleFont = new Font("Segoe UI", 16F, FontStyle.Bold);
+        subtitleFont = new Font("Segoe UI", 9F);
+        artTip = new ToolTip();
+        artTip.ShowAlways = true;
+        artToggle = new ArtToggle();
+        heroine = new HeroineArt();
+
+        Text = "FileSearch — Поиск файлов";
+        Font = new Font("Segoe UI", 10F);
+        AutoScaleMode = AutoScaleMode.Font;
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(244, 247, 251);
-        ForeColor = Color.FromArgb(27, 39, 60);
+        BackColor = Theme.Canvas;
+        ForeColor = Theme.Text;
+        Size = new Size(1280, 780);
+        MinimumSize = new Size(960, 620);
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        UpdateStyles();
+        TryLoadIcon();
 
         var main = Grid(1, 8);
-        main.Padding = new Padding(22, 12, 22, 12);
-        main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
-        main.RowStyles.Add(new RowStyle(SizeType.Percent, 46));
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 92));
-        main.RowStyles.Add(new RowStyle(SizeType.Percent, 54));
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 15));
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
+        main.BackColor = Theme.Canvas;
+        main.Padding = new Padding(16, 8, 12, 10);
+        main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 60F));
+        main.RowStyles.Add(new RowStyle(SizeType.Percent, 44F));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 92F));
+        main.RowStyles.Add(new RowStyle(SizeType.Percent, 56F));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 18F));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 28F));
         Controls.Add(main);
-
-        var heading = Caption("Поиск файлов");
-        heading.Font = new Font("Segoe UI Semibold", 22);
-        main.Controls.Add(heading, 0, 0);
+        Controls.Add(heroine);
+        main.Controls.Add(BuildHeader(), 0, 0);
 
         var folderPanel = Grid(1, 4);
-        folderPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
-        folderPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-        folderPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        folderPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
+        folderPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 39F));
+        folderPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 28F));
+        folderPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        folderPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 29F));
         folderScope.Controls.Add(folderPanel);
         computerScope.Controls.Add(CreateComputerPanel());
         var thisPcInfo = Caption("Поиск по профилям этого ПК: Рабочий стол, Загрузки, Документы и Изображения.\r\n" +
@@ -123,11 +1090,14 @@ internal sealed class SearchWindow : Form
         thisPcInfo.Dock = DockStyle.Top;
         thisPcInfo.Height = 69;
         thisPcInfo.Padding = new Padding(8, 0, 8, 0);
+        thisPcInfo.ForeColor = Theme.Muted;
         thisPcScope.Controls.Add(thisPcInfo);
         scopeTabs.Dock = DockStyle.Fill;
         scopeTabs.TabPages.AddRange(new[] { thisPcScope, folderScope, computerScope });
         main.Controls.Add(scopeTabs, 0, 1);
-        folderPanel.Controls.Add(Caption("Отметьте папки, в которых нужно искать"), 0, 1);
+        Label folderHint = Caption("Отметьте папки, в которых нужно искать");
+        folderHint.ForeColor = Theme.Muted;
+        folderPanel.Controls.Add(folderHint, 0, 1);
         folders.Dock = DockStyle.Fill;
         folders.CheckBoxes = true;
         folders.HideSelection = false;
@@ -144,16 +1114,20 @@ internal sealed class SearchWindow : Form
         };
         folderPanel.Controls.Add(folders, 0, 2);
         ConfigureOption(includeSubfolders, "Искать также во всех подпапках отмеченных папок", false);
-        var folderOptions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
+        var folderOptions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty, BackColor = Theme.Surface, ForeColor = Theme.Text };
         folderOptions.Controls.Add(includeSubfolders);
-        folderOptions.Controls.Add(new Label { AutoSize = true, Margin = new Padding(3, 5, 3, 0), Text = "Потоки для сетевых папок" });
+        folderOptions.Controls.Add(new Label
+        {
+            AutoSize = true, Margin = new Padding(3, 5, 3, 0), Text = "Потоки для сетевых папок",
+            ForeColor = Theme.Muted, BackColor = Theme.Surface
+        });
         parallelFolders.Margin = new Padding(3, 2, 3, 0);
         parallelFolders.AccessibleName = "Число потоков для поиска в сетевых папках";
         folderOptions.Controls.Add(parallelFolders);
         folderPanel.Controls.Add(folderOptions, 0, 3);
 
         var folderActions = Grid(4, 1);
-        folderActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        folderActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         for (int index = 0; index < 3; index++)
             folderActions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         folderPanel.Controls.Add(folderActions, 0, 0);
@@ -186,15 +1160,15 @@ internal sealed class SearchWindow : Form
         };
 
         var searchPanel = Grid(1, 3);
-        searchPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
-        searchPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
-        searchPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        searchPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 25F));
+        searchPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 29F));
+        searchPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         main.Controls.Add(searchPanel, 0, 2);
         searchPanel.Controls.Add(Caption("Слово или фраза"), 0, 0);
         query.Dock = DockStyle.Fill;
         query.AccessibleName = "Слово или фраза";
         searchPanel.Controls.Add(query, 0, 1);
-        var options = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+        var options = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.Surface, ForeColor = Theme.Text };
         ConfigureOption(names, "В имени файла", true);
         ConfigureOption(contents, "В содержимом", true);
         ConfigureOption(exactPhrase, "Точная фраза", true);
@@ -211,9 +1185,9 @@ internal sealed class SearchWindow : Form
         results.Columns.Add("Совпадение", 165);
         results.Columns.Add("Папка", 580);
         var resultPanel = Grid(1, 2);
-        resultPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
-        resultPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var selectionActions = new FlowLayoutPanel { Dock = DockStyle.Fill };
+        resultPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 39F));
+        resultPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        var selectionActions = new FlowLayoutPanel { Dock = DockStyle.Fill, BackColor = Theme.Surface, ForeColor = Theme.Text };
         selectGroups = ButtonFor("Выбрать группы…", delegate { ChooseResultGroups(); });
         selectAll = ButtonFor("Выбрать все", delegate
         {
@@ -225,6 +1199,8 @@ internal sealed class SearchWindow : Form
         selectAll.Enabled = false;
         selectionCount.AutoSize = true;
         selectionCount.Margin = new Padding(12, 9, 3, 0);
+        selectionCount.ForeColor = Theme.Muted;
+        selectionCount.BackColor = Theme.Surface;
         selectionCount.Text = "Выбрано файлов: 0";
         selectionActions.Controls.AddRange(new Control[] { selectGroups, selectAll, selectionCount });
         resultPanel.Controls.Add(selectionActions, 0, 0);
@@ -255,24 +1231,21 @@ internal sealed class SearchWindow : Form
         tabs.TabPages.AddRange(new[] { resultTab, errorTab, explorerTab });
         main.Controls.Add(tabs, 0, 3);
 
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-        start = ButtonFor("Найти", delegate { StartSearch(); });
-        start.BackColor = Color.FromArgb(25, 78, 165);
-        start.ForeColor = Color.White;
-        start.FlatAppearance.BorderSize = 0;
-        start.MinimumSize = new Size(106, 0);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.Canvas, ForeColor = Theme.Text };
+        start = ButtonFor("Найти", delegate { StartSearch(); }, ButtonTone.Primary);
+        start.MinimumSize = new Size(112, 32);
         stop = ButtonFor("Остановить", delegate
         {
             cancellation.Cancel();
             stop.Enabled = false;
             status.Text = "Остановка поиска…";
-        });
+        }, ButtonTone.Danger);
         stop.Enabled = false;
         openFile = ButtonFor("Открыть файл", delegate { OpenSelectedFile(); });
         openFile.Enabled = false;
         reveal = ButtonFor("Открыть расположение", delegate { RevealSelected(); });
         reveal.Enabled = false;
-        deleteFile = ButtonFor("Удалить…", delegate { DeleteSelected(); });
+        deleteFile = ButtonFor("Удалить…", delegate { DeleteSelected(); }, ButtonTone.Danger);
         deleteFile.Enabled = false;
         actions.Controls.AddRange(new Control[] { start, stop, openFile, reveal, deleteFile });
         results.SelectedIndexChanged += delegate
@@ -288,8 +1261,9 @@ internal sealed class SearchWindow : Form
         AcceptButton = start;
 
         var location = Grid(2, 1);
-        location.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
-        location.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        location.Padding = new Padding(8, 2, 8, 2);
+        location.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130F));
+        location.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         location.Controls.Add(Caption("Текущая папка"), 0, 0);
         currentPath.Dock = DockStyle.Fill;
         currentPath.ReadOnly = true;
@@ -302,38 +1276,188 @@ internal sealed class SearchWindow : Form
         progress.AccessibleName = "Ход поиска";
         main.Controls.Add(progress, 0, 6);
 
+        var statusBar = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Canvas };
+        Theme.DoubleBuffer(statusBar);
+        statusBar.Paint += delegate(object sender, PaintEventArgs e)
+        {
+            using (Pen pen = new Pen(Theme.Border))
+                e.Graphics.DrawLine(pen, 0, 0, statusBar.Width, 0);
+        };
         status.Dock = DockStyle.Fill;
         status.TextAlign = ContentAlignment.MiddleLeft;
         status.AutoEllipsis = true;
+        status.ForeColor = Theme.Muted;
+        status.BackColor = Theme.Canvas;
+        status.Padding = new Padding(2, 0, 8, 0);
         status.Text = "Выберите источник поиска и введите слово или фразу.";
-        main.Controls.Add(status, 0, 7);
+        statusBar.Controls.Add(status);
+        main.Controls.Add(statusBar, 0, 7);
         timer.Interval = 120;
         timer.Tick += delegate { RefreshResults(); };
         FormClosed += delegate
         {
             timer.Dispose();
+            if (titleFont != null) titleFont.Dispose();
+            if (subtitleFont != null) subtitleFont.Dispose();
+            if (artTip != null) artTip.Dispose();
             if (cancellation != null) cancellation.Cancel();
         };
+        ApplyArtVisibility();
+    }
+
+    private Control BuildHeader()
+    {
+        var header = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Canvas };
+        Theme.DoubleBuffer(header);
+        var title = new Label
+        {
+            Text = "FILE SEARCH",
+            Font = titleFont,
+            ForeColor = Theme.Accent,
+            BackColor = Theme.Canvas,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Location = new Point(20, 4),
+            Size = new Size(480, 30)
+        };
+        var subtitle = new Label
+        {
+            Text = "Поиск файлов и документов  ·  v1.0.0",
+            Font = subtitleFont,
+            ForeColor = Theme.Muted,
+            BackColor = Theme.Canvas,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Location = new Point(20, 34),
+            Size = new Size(560, 20)
+        };
+        artToggle.Location = new Point(0, 12);
+        header.Controls.Add(title);
+        header.Controls.Add(subtitle);
+        header.Controls.Add(artToggle);
+        header.Resize += delegate
+        {
+            artToggle.Location = new Point(Math.Max(0, header.ClientSize.Width - artToggle.Width - 2), 12);
+            int limit = Math.Max(80, artToggle.Left - 16);
+            title.Width = limit;
+            subtitle.Width = limit;
+        };
+        header.Paint += delegate(object sender, PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush brush = new SolidBrush(Theme.Accent))
+            {
+                Point[] diamond = new Point[]
+                {
+                    new Point(4, 20),
+                    new Point(10, 14),
+                    new Point(16, 20),
+                    new Point(10, 26)
+                };
+                e.Graphics.FillPolygon(brush, diamond);
+            }
+            e.Graphics.SmoothingMode = SmoothingMode.None;
+            using (Pen pen = new Pen(Theme.Border))
+                e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
+        };
+        artToggle.Click += delegate
+        {
+            if (Width < 860) return;
+            artWanted = !artWanted;
+            ApplyArtVisibility();
+        };
+        return header;
+    }
+
+    private void ApplyArtVisibility()
+    {
+        if (heroine == null || artToggle == null) return;
+        bool narrow = Width < 860;
+        bool show = artWanted && !narrow;
+        if (heroine.Visible != show) heroine.Visible = show;
+        artToggle.ArtVisible = show;
+        artToggle.Enabled = !narrow;
+        if (artTip != null)
+        {
+            string tip = narrow
+                ? "Окно уже 860 px — иллюстрация скрыта"
+                : (show ? "Скрыть иллюстрацию" : "Показать иллюстрацию");
+            artTip.SetToolTip(artToggle, tip);
+        }
+        artToggle.Invalidate();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        ApplyArtVisibility();
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        ApplyArtVisibility();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Theme.UseDarkTitle(Handle);
+        TryLoadIcon();
+    }
+
+    private void TryLoadIcon()
+    {
+        if (Icon != null) return;
+        try
+        {
+            Icon extracted = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            if (extracted != null) Icon = extracted;
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private static TableLayoutPanel Grid(int columns, int rows)
     {
-        return new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = columns, RowCount = rows, Margin = Padding.Empty };
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = columns,
+            RowCount = rows,
+            Margin = Padding.Empty,
+            BackColor = Theme.Surface,
+            ForeColor = Theme.Text
+        };
+        Theme.DoubleBuffer(grid);
+        return grid;
     }
 
     private static Label Caption(string text)
     {
-        return new Label { Text = text, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+        return new Label
+        {
+            Text = text,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            ForeColor = Theme.Text,
+            BackColor = Theme.Surface,
+            AutoEllipsis = true
+        };
     }
 
-    private static Button ButtonFor(string text, EventHandler handler)
+    private static Button ButtonFor(string text, EventHandler handler, ButtonTone tone = ButtonTone.Secondary)
     {
-        var button = new Button
+        var button = new NeonButton
         {
-            Text = text, AutoSize = true, Height = 31, Padding = new Padding(9, 0, 9, 0),
-            FlatStyle = FlatStyle.Flat, Margin = new Padding(3, 4, 4, 3), BackColor = Color.White
+            Text = text,
+            AutoSize = true,
+            MinimumSize = new Size(0, 32),
+            Padding = new Padding(12, 0, 12, 0),
+            Margin = new Padding(3, 4, 4, 3),
+            Tone = tone
         };
-        button.FlatAppearance.BorderColor = Color.FromArgb(165, 180, 202);
         button.Click += handler;
         return button;
     }
@@ -344,6 +1468,65 @@ internal sealed class SearchWindow : Form
         box.AutoSize = true;
         box.Checked = check;
         box.Margin = new Padding(3, 5, 16, 3);
+        ApplyChoiceChrome(box);
+    }
+
+    private static void ApplyChoiceChrome(ButtonBase box)
+    {
+        box.ForeColor = Theme.Text;
+        box.BackColor = Theme.Surface;
+        box.FlatStyle = FlatStyle.Flat;
+        box.UseVisualStyleBackColor = false;
+        box.FlatAppearance.BorderColor = Theme.Accent;
+        box.FlatAppearance.CheckedBackColor = Color.FromArgb(12, 48, 72);
+        box.FlatAppearance.MouseOverBackColor = Theme.SurfaceAlt;
+        box.FlatAppearance.MouseDownBackColor = Theme.SurfaceAlt;
+    }
+
+    private static void StyleCombo(ComboBox box)
+    {
+        box.FlatStyle = FlatStyle.Flat;
+        box.BackColor = Theme.Input;
+        box.ForeColor = Theme.Text;
+        box.DrawMode = DrawMode.OwnerDrawFixed;
+        box.ItemHeight = 22;
+        box.DrawItem += delegate(object sender, DrawItemEventArgs e)
+        {
+            string caption = e.Index >= 0 ? box.Items[e.Index].ToString() : box.Text;
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            using (SolidBrush brush = new SolidBrush(selected ? Theme.Selection : Theme.Input))
+                e.Graphics.FillRectangle(brush, e.Bounds);
+            TextRenderer.DrawText(e.Graphics, caption, box.Font, e.Bounds, Theme.Text,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.LeftAndRightPadding | TextFormatFlags.EndEllipsis);
+        };
+    }
+
+    private static void StyleChecks(CheckedListBox box)
+    {
+        box.BackColor = Theme.Input;
+        box.ForeColor = Theme.Text;
+        box.BorderStyle = BorderStyle.None;
+        box.DrawMode = DrawMode.OwnerDrawFixed;
+        box.ItemHeight = 24;
+        box.DrawItem += delegate(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0) return;
+            bool selected = (e.State & DrawItemState.Selected) != 0;
+            using (SolidBrush brush = new SolidBrush(selected ? Theme.Selection : Theme.Input))
+                e.Graphics.FillRectangle(brush, e.Bounds);
+            bool check = box.GetItemChecked(e.Index);
+            Rectangle mark = new Rectangle(e.Bounds.X + 8, e.Bounds.Y + (e.Bounds.Height - 14) / 2, 14, 14);
+            using (Pen pen = new Pen(check ? Theme.Accent : Theme.Muted))
+                e.Graphics.DrawRectangle(pen, mark);
+            if (check)
+            {
+                using (SolidBrush brush = new SolidBrush(Theme.Accent))
+                    e.Graphics.FillRectangle(brush, mark.X + 3, mark.Y + 3, 9, 9);
+            }
+            Rectangle text = new Rectangle(e.Bounds.X + 30, e.Bounds.Y, Math.Max(0, e.Bounds.Width - 36), e.Bounds.Height);
+            TextRenderer.DrawText(e.Graphics, box.Items[e.Index].ToString(), box.Font, text, Theme.Text,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        };
     }
 
     private void BrowseFolder()
@@ -368,19 +1551,27 @@ internal sealed class SearchWindow : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
-        layout.Controls.Add(Caption("Введите по одному имени компьютера на строку, например N-11-00123. " +
-            "В профилях будут проверены Рабочий стол, Загрузки, Документы и Изображения."), 0, 0);
+        Label intro = Caption("Введите по одному имени компьютера на строку, например N-11-00123. " +
+            "В профилях будут проверены Рабочий стол, Загрузки, Документы и Изображения.");
+        intro.ForeColor = Theme.Muted;
+        layout.Controls.Add(intro, 0, 0);
         computerList.Dock = DockStyle.Fill;
         computerList.Multiline = true;
         computerList.ScrollBars = ScrollBars.Both;
         computerList.WordWrap = false;
         computerList.AcceptsReturn = true;
         computerList.MaxLength = 0;
+        computerList.BackColor = Theme.Input;
+        computerList.ForeColor = Theme.Text;
         computerList.AccessibleName = "Имена сетевых компьютеров";
         layout.Controls.Add(computerList, 0, 1);
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill };
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, BackColor = Theme.Surface, ForeColor = Theme.Text };
         actions.Controls.Add(ButtonFor("Добавить из TXT/CSV…", delegate { ImportComputers(); }));
-        actions.Controls.Add(new Label { AutoSize = true, Margin = new Padding(12, 9, 3, 0), Text = "Одновременно ПК" });
+        actions.Controls.Add(new Label
+        {
+            AutoSize = true, Margin = new Padding(12, 9, 3, 0), Text = "Одновременно ПК",
+            ForeColor = Theme.Muted, BackColor = Theme.Surface
+        });
         parallelComputers.Margin = new Padding(3, 6, 3, 0);
         parallelComputers.AccessibleName = "Максимум одновременных проверок";
         actions.Controls.Add(parallelComputers);
@@ -393,10 +1584,12 @@ internal sealed class SearchWindow : Form
         var panel = Grid(1, 2);
         panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
         panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill };
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, BackColor = Theme.Surface, ForeColor = Theme.Text };
         actions.Controls.Add(retryComputers);
         computerSummary.AutoSize = true;
         computerSummary.Margin = new Padding(10, 9, 3, 0);
+        computerSummary.ForeColor = Theme.Muted;
+        computerSummary.BackColor = Theme.Surface;
         actions.Controls.Add(computerSummary);
         panel.Controls.Add(actions, 0, 0);
         computerTable.Dock = DockStyle.Fill;
@@ -748,14 +1941,17 @@ internal sealed class SearchWindow : Form
             if (SetCell(row, 1, accessText) | SetCell(row, 2, stateText) | SetCell(row, 3, detail ?? ""))
                 row.ToolTipText = computer.UsersPath + "\r\n" + accessText + " · " + stateText +
                     (string.IsNullOrEmpty(detail) ? "" : "\r\n" + detail);
-            Color background = state == ComputerState.Completed ? CheckedBackground :
-                state == ComputerState.Running ? RunningBackground :
-                state == ComputerState.Partial || state == ComputerState.Unavailable ? WarningBackground : computerTable.BackColor;
-            Color foreground = state == ComputerState.Completed ? CheckedForeground :
-                state == ComputerState.Running ? RunningForeground :
-                state == ComputerState.Partial || state == ComputerState.Unavailable ? WarningForeground : computerTable.ForeColor;
-            if (row.BackColor != background) row.BackColor = background;
-            if (row.ForeColor != foreground) row.ForeColor = foreground;
+            Color foreground;
+            switch (state)
+            {
+                case ComputerState.Running: foreground = Theme.Scanning; break;
+                case ComputerState.Completed: foreground = Theme.Done; break;
+                case ComputerState.Partial:
+                case ComputerState.Unavailable: foreground = Theme.Error; break;
+                case ComputerState.Interrupted: foreground = Theme.Canceled; break;
+                default: foreground = Theme.Queued; break;
+            }
+            if (row.ForeColor.ToArgb() != foreground.ToArgb()) row.ForeColor = foreground;
         }
         string summary = string.Format("В работе: {0:N0}   Требуют проверки: {1:N0}", active, remaining);
         if (computerSummary.Text != summary) computerSummary.Text = summary;
@@ -790,14 +1986,19 @@ internal sealed class SearchWindow : Form
     {
         FolderCheckState state;
         bool hasStatus = folderChecks.TryGetValue(folder.DirectoryPath.TrimEnd('\\'), out state);
-        Color background = state == FolderCheckState.Completed ? CheckedBackground :
-            state == FolderCheckState.Running ? RunningBackground :
-            state == FolderCheckState.Failed ? WarningBackground : Color.Empty;
-        Color foreground = state == FolderCheckState.Completed ? CheckedForeground :
-            state == FolderCheckState.Running ? RunningForeground :
-            state == FolderCheckState.Failed ? WarningForeground : Color.Empty;
-        if (folder.BackColor != background) folder.BackColor = background;
-        if (folder.ForeColor != foreground) folder.ForeColor = foreground;
+        Color foreground = Color.Empty;
+        if (hasStatus)
+        {
+            switch (state)
+            {
+                case FolderCheckState.Pending: foreground = Theme.Queued; break;
+                case FolderCheckState.Running: foreground = Theme.Scanning; break;
+                case FolderCheckState.Completed: foreground = Theme.Done; break;
+                case FolderCheckState.Failed: foreground = Theme.Error; break;
+                case FolderCheckState.Interrupted: foreground = Theme.Canceled; break;
+            }
+        }
+        if (folder.ForeColor.ToArgb() != foreground.ToArgb()) folder.ForeColor = foreground;
         string stateText = "";
         if (hasStatus)
         {
@@ -894,17 +2095,19 @@ internal sealed class SearchWindow : Form
             var kind = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
             kind.Items.AddRange(new object[] { "По папке", "По серверу или диску", "По расширению файла" });
             kind.AccessibleName = "Группировка найденных файлов";
+            StyleCombo(kind);
             var groups = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true, HorizontalScrollbar = true };
             groups.AccessibleName = "Группы найденных файлов";
+            StyleChecks(groups);
             kind.SelectedIndexChanged += delegate
             {
                 groups.Items.Clear();
                 foreach (ResultGroup group in GroupResults(kind.SelectedIndex)) groups.Items.Add(group);
             };
             kind.SelectedIndex = 0;
-            var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
+            var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Surface, WrapContents = false };
             var cancel = ButtonFor("Отмена", delegate { dialog.DialogResult = DialogResult.Cancel; });
-            var choose = ButtonFor("Выбрать отмеченные", delegate { dialog.DialogResult = DialogResult.OK; });
+            var choose = ButtonFor("Выбрать отмеченные", delegate { dialog.DialogResult = DialogResult.OK; }, ButtonTone.Primary);
             choose.Enabled = false;
             groups.ItemCheck += delegate(object sender, ItemCheckEventArgs e)
             {
@@ -966,11 +2169,30 @@ internal sealed class SearchWindow : Form
 
     private Form ResultDialog(string title)
     {
-        return new Form
+        Form dialog = new Form();
+        dialog.Text = title;
+        dialog.Font = Font;
+        dialog.ClientSize = new Size(710, 440);
+        dialog.MinimumSize = new Size(530, 340);
+        dialog.StartPosition = FormStartPosition.CenterParent;
+        dialog.MinimizeBox = false;
+        dialog.MaximizeBox = false;
+        dialog.ShowInTaskbar = false;
+        dialog.ShowIcon = true;
+        dialog.BackColor = Theme.Surface;
+        dialog.ForeColor = Theme.Text;
+        dialog.HandleCreated += delegate
         {
-            Text = title, Font = Font, ClientSize = new Size(710, 415), MinimumSize = new Size(530, 320),
-            StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, ShowInTaskbar = false
+            Theme.UseDarkTitle(dialog.Handle);
+            try
+            {
+                if (Icon != null) dialog.Icon = (Icon)Icon.Clone();
+            }
+            catch (Exception)
+            {
+            }
         };
+        return dialog;
     }
 
     private void DeleteSelected()
@@ -1000,14 +2222,15 @@ internal sealed class SearchWindow : Form
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
             layout.Controls.Add(Caption(string.Format(
                 "Будет удалено файлов: {0:N0}\r\nФайлы будут удалены по указанным путям без корзины.", paths.Count)), 0, 0);
-            layout.Controls.Add(new TextBox
+            layout.Controls.Add(new DarkTextBox
             {
                 Dock = DockStyle.Fill, ReadOnly = true, Multiline = true, WordWrap = false, ScrollBars = ScrollBars.Both,
+                BorderStyle = BorderStyle.FixedSingle, BackColor = Theme.Input, ForeColor = Theme.Text,
                 MaxLength = 0, Text = string.Join(Environment.NewLine, paths), AccessibleName = "Полные пути к удаляемым файлам"
             }, 0, 1);
-            var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
+            var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Surface, WrapContents = false };
             var cancel = ButtonFor("Отмена", delegate { dialog.DialogResult = DialogResult.Cancel; });
-            var confirm = ButtonFor("Удалить файлы", delegate { dialog.DialogResult = DialogResult.OK; });
+            var confirm = ButtonFor("Удалить файлы", delegate { dialog.DialogResult = DialogResult.OK; }, ButtonTone.Danger);
             buttons.Controls.AddRange(new Control[] { cancel, confirm });
             layout.Controls.Add(buttons, 0, 2);
             dialog.Controls.Add(layout);
@@ -1113,13 +2336,48 @@ internal sealed class SearchWindow : Form
 
     private void Tell(string message)
     {
-        MessageBox.Show(this, message, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (message == null) message = "";
+        using (Form dialog = ResultDialog(Text))
+        {
+            int height = Math.Min(480, Math.Max(190, 130 + Math.Min(message.Length, 800) / 2));
+            dialog.ClientSize = new Size(520, height);
+            dialog.MinimumSize = new Size(380, 190);
+            var layout = Grid(1, 2);
+            layout.Padding = new Padding(14, 12, 14, 10);
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
+            var body = new DarkTextBox();
+            body.Dock = DockStyle.Fill;
+            body.Multiline = true;
+            body.ReadOnly = true;
+            body.BorderStyle = BorderStyle.None;
+            body.ScrollBars = message.Length > 280 ? ScrollBars.Vertical : ScrollBars.None;
+            body.BackColor = Theme.Surface;
+            body.ForeColor = Theme.Text;
+            body.Text = message;
+            body.TabStop = false;
+            layout.Controls.Add(body, 0, 0);
+            var buttons = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.RightToLeft,
+                BackColor = Theme.Surface,
+                WrapContents = false
+            };
+            Button ok = ButtonFor("ОК", delegate { dialog.DialogResult = DialogResult.OK; }, ButtonTone.Primary);
+            buttons.Controls.Add(ok);
+            layout.Controls.Add(buttons, 0, 1);
+            dialog.Controls.Add(layout);
+            dialog.AcceptButton = ok;
+            dialog.CancelButton = ok;
+            dialog.ShowDialog(this);
+        }
     }
 
     private sealed class FolderExplorer : UserControl
     {
-        private readonly ListView entries = new ListView();
-        private readonly TextBox address = new TextBox();
+        private readonly ListView entries = new DarkListView();
+        private readonly TextBox address = new DarkTextBox();
         private readonly Label information = Caption("Выберите файл на вкладке «Результаты» и нажмите «Открыть расположение».");
         private readonly Button up;
         private readonly Button open;
@@ -1132,6 +2390,10 @@ internal sealed class SearchWindow : Form
         {
             this.openFile = openFile;
             Dock = DockStyle.Fill;
+            BackColor = Theme.Surface;
+            DoubleBuffered = true;
+            information.ForeColor = Theme.Muted;
+            information.BackColor = Theme.Surface;
             var layout = Grid(1, 3);
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -1276,7 +2538,7 @@ internal sealed class SearchWindow : Form
             DirectoryPath = path;
             DisplayName = name;
             ToolTipText = path;
-            Nodes.Add(new TreeNode("Раскройте папку, чтобы увидеть подпапки") { ForeColor = SystemColors.GrayText });
+            Nodes.Add(new TreeNode("Раскройте папку, чтобы увидеть подпапки") { ForeColor = Theme.Muted });
         }
     }
 }
